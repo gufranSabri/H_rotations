@@ -14,7 +14,8 @@ from src.models.classifier import build_model
 from src.train import load_source, run_epoch
 from src.utils.logger import get_logger
 from src.utils.metrics import format_metrics
-from src.utils.seed import pick_device, seed_everything
+from src.utils.device import loader_workers, pick_device
+from src.utils.seed import seed_everything
 
 logger = get_logger(__name__)
 
@@ -145,7 +146,7 @@ def test(
         batch_size=cfg.train.batch_size,
         shuffle=False,
         collate_fn=collate,
-        num_workers=cfg.train.num_workers,
+        num_workers=loader_workers(cfg.train.num_workers, device),
         pin_memory=device.type == "cuda",
     )
 

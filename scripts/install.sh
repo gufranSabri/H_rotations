@@ -20,6 +20,7 @@ for arg in "$@"; do
 done
 
 echo "[install] core dependencies"
+# transformers<5.40: capture_all passes past_key_values=, which 5.40 removes (renamed cache=).
 
 PIP_FLAGS=""
 if [ -n "${CC_CLUSTER:-}${SLURM_JOB_ID:-}" ] && pip install --no-index --dry-run pip >/dev/null 2>&1; then
@@ -31,7 +32,7 @@ pip install $PIP_FLAGS --upgrade pip
 pip install $PIP_FLAGS \
   torch \
   torchvision \
-  transformers \
+  "transformers<5.40" \
   datasets \
   numpy \
   scikit-learn \

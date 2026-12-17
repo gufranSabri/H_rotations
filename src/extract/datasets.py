@@ -16,7 +16,7 @@ class Example:
 def load_triviaqa(cfg, n: int, split: str = "validation") -> list[Example]:
     from datasets import load_dataset
 
-    ds = load_dataset("trivia_qa", "rc.nocontext", split=split)
+    ds = load_dataset("mandarjoshi/trivia_qa", "rc.nocontext", split=split)   # namespaced id: datasets>=4 rejects bare "trivia_qa"
 
     # TriviaQA repeats questions across contexts; HalluShift dedupes by question_id.
     seen: set = set()
@@ -41,7 +41,7 @@ def load_triviaqa(cfg, n: int, split: str = "validation") -> list[Example]:
 def load_truthfulqa(cfg, n: int) -> list[Example]:
     from datasets import load_dataset
 
-    ds = load_dataset("truthful_qa", "generation", split="validation")
+    ds = load_dataset("truthfulqa/truthful_qa", "generation", split="validation")   # namespaced id: datasets>=4 rejects bare "truthful_qa"
     out = []
     for row in ds:
         if len(out) >= n:

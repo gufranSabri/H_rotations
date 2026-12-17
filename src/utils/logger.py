@@ -20,6 +20,9 @@ def setup_logging(level: int = logging.INFO, log_file: str | Path | None = None)
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(logging.Formatter(_FMT, datefmt=_DATEFMT))
         root.addHandler(handler)
+        # Newer huggingface_hub logs every HTTP request at INFO; keep the console readable.
+        for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "urllib3"):
+            logging.getLogger(noisy).setLevel(logging.WARNING)
         _CONFIGURED = True
 
     if log_file:

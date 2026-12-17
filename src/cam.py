@@ -18,7 +18,8 @@ from src.config import Config
 from src.data.dataset import collate
 from src.models.classifier import build_model
 from src.utils.logger import get_logger
-from src.utils.seed import pick_device, seed_everything
+from src.utils.device import pick_device
+from src.utils.seed import seed_everything
 
 logger = get_logger(__name__)
 

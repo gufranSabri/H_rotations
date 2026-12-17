@@ -17,11 +17,5 @@ def seed_everything(seed: int) -> None:
     # matters more than throughput when the whole point is an ablation table.
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
-
-
-def pick_device(cuda_idx: int = 0) -> torch.device:
-    if torch.cuda.is_available():
-        return torch.device(f"cuda:{cuda_idx}")
     if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
+        torch.mps.manual_seed(seed)

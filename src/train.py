@@ -23,7 +23,8 @@ from src.models.classifier import build_model
 from src.utils.logger import get_logger, setup_logging
 from src.utils.metrics import compute_metrics, format_metrics
 from src.utils.progress import progress
-from src.utils.seed import pick_device, seed_everything
+from src.utils.device import loader_workers, pick_device
+from src.utils.seed import seed_everything
 from src.utils.snapshot import snapshot_code
 from src.utils.splits import make_split
 
@@ -204,7 +205,7 @@ def train(cfg: Config, dataset_name: str, run_name: str | None = None) -> dict:
     loader_kw = dict(
         batch_size=cfg.train.batch_size,
         collate_fn=collate,
-        num_workers=cfg.train.num_workers,
+        num_workers=loader_workers(cfg.train.num_workers, device),
         pin_memory=device.type == "cuda",
     )
     # drop_last on TRAIN only: BatchNorm1d can't compute variance over a

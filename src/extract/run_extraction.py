@@ -56,12 +56,11 @@ from src.extract.tensor_ops import (
     pool_layer_axis,
 )
 from src.label.registry import label_examples
+from src.utils.device import DTYPES, pick_device, resolve_dtype
 from src.utils.logger import get_logger
 from src.utils.progress import progress
 
 logger = get_logger(__name__)
-
-DTYPES = {"float16": torch.float16, "float32": torch.float32, "bfloat16": torch.bfloat16}
 
 # "haloscope" is accepted by --methods but handled by its own separate script.
 KNOWN_METHODS = ("qkv-lens", "hallushift", "haloscope")
@@ -71,19 +70,26 @@ SHARED_GENERATION_METHODS = ("qkv-lens", "hallushift")
 def load_llm(cfg: Config, require_eager_attention: bool = False):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    logger.info("loading %s", cfg.llm.name)
+    device = pick_device()
+    dtype = resolve_dtype(cfg.llm.dtype, device)
+    logger.info("loading %s on %s (%s)", cfg.llm.name, device, str(dtype).removeprefix("torch."))
     tokenizer = AutoTokenizer.from_pretrained(cfg.llm.name)
     extra_kwargs = {}
     if require_eager_attention:
         # output_attentions=True (hallushift) needs eager attention -- fused
         # kernels don't materialize the full attention matrix.
         extra_kwargs["attn_implementation"] = "eager"
+    # device_map="auto" (accelerate) shards across CUDA GPUs; on MPS/CPU it
+    # can silently offload layers to disk, so the model is moved whole instead.
+    if device.type == "cuda":
+        extra_kwargs["device_map"] = "auto"
     model = AutoModelForCausalLM.from_pretrained(
         cfg.llm.name,
-        dtype=DTYPES[cfg.llm.dtype],
-        device_map="auto",
+        dtype=dtype,
         **extra_kwargs,
     )
+    if device.type != "cuda":
+        model.to(device)
     model.eval()
     return model, tokenizer
 

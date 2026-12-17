@@ -16,7 +16,11 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+
+# Before anything imports torch: an op MPS lacks falls back to the CPU instead of raising.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 from src.config import ALL_VARIANTS, load_config
 from src.utils.logger import setup_logging

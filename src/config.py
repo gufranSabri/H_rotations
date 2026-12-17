@@ -39,6 +39,7 @@ ALL_VARIANTS = (
 # model's one true n_segments" apart from an ablation variant's M.
 CANONICAL_N_SEGMENTS: dict[str, int] = {
     "qwen2.5_7b": 32,
+    "qwen2.5_1.5b": 32,   # smoke-test model; same L=28 problem as Qwen2.5-7B
 }
 
 
@@ -142,7 +143,7 @@ class Config:
     labeling: LabelingConfig = field(default_factory=LabelingConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
-    data_root: str = "/scratch/ahmedubc/QKV-Lens-data"
+    data_root: str = "data"
     runs_root: str = "runs"
 
     def example_dir(self, root: str | None = None) -> Path:

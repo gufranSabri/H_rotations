@@ -55,6 +55,16 @@ The cost: our TruthfulQA numbers will not be paper 1's exact numbers. The respon
    Add `configs/truthfulqa/qwen2.5_1.5b.yaml` for fast smoke tests.
 4. **Smoke test:** `extract`, then `label`, then `train` on 20 TruthfulQA examples with the 1.5B model on MPS.
 
+**Status: done (2026-12-17).** On an M3 Max with torch 2.15 and transformers 5.27, MPS runs bf16.
+`extract` (default + hs + hsn) takes about 0.3 s per example for the 1.5B model. `label`, `train` and `test` all run,
+on both the QKV field and the hsn field. Other changes needed with current library versions:
+- `datasets` now needs namespaced ids: `truthfulqa/truthful_qa` and `mandarjoshi/trivia_qa` (same data).
+- `transformers<5.40` is pinned in `install.sh`, because `capture_all` passes `past_key_values=`, which 5.40 removes.
+- The HTTP request logging from `huggingface_hub` is silenced in `setup_logging`.
+
+Setup: `python3.11 -m venv .venv && source .venv/bin/activate && bash scripts/install.sh`.
+Note that `exact_match` labels about 95% of TruthfulQA answers as hallucinated, so it can't serve even as a quick stand-in. Use the judge.
+
 ## Phase 1: discovery (plan §3–6, TruthfulQA × LLaMA first)
 
 Each script follows QKV-Lens conventions:
