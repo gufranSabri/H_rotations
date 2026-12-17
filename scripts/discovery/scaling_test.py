@@ -12,12 +12,13 @@
 #     qk       default/   Q, K        channel | cell
 #
 # "cell" = one mean/std per (layer, segment, channel), train split only
-# (model.scaling, src/data/dataset.py). Each seed changes both the split and the
-# init, and the same seed is used for every (feature, scaling), so the deltas
+# (model.scaling, src/data/dataset.py). The split is fixed (train.split_seed, default
+# the config's seed) and each seed changes only the init / batch order, so every run is
+# scored on the same test examples and the deltas
 # are paired.
 #
 # Each run is `detector.py train` in its own process (as the QKV-Lens sweeps
-# do), under runs/discovery/{dataset}/{llm}/scaling_test/{feature}_{scaling}_s{seed}/.
+# do), under runs/discovery/{dataset}/{llm}/scaling_test/{feature}_{scaling}_split{k}_s{seed}/.
 # Finished runs (results.json present) are skipped, so the script resumes.
 # Writes scaling_test.csv and scaling_test.md next to them.
 #
@@ -34,11 +35,11 @@ import time
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from common import overrides_from  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.utils.logger import get_logger, setup_logging  # noqa: E402
 
@@ -87,7 +88,7 @@ def write_report(rows: list[dict], out_dir: Path, header: str) -> None:
         return [by[(*a, s)] - by[(*b, s)] for s in seeds if (*a, s) in by and (*b, s) in by]
 
     lines = [f"# Scaling test (plan §4.0): {header}", "",
-             f"Test AUROC × 100, mean ± sd over seeds {seeds} (each seed = its own split + init).", "",
+             f"Test AUROC × 100, mean ± sd over training seeds {seeds}, one fixed split.", "",
              "| Feature | per-channel | per-cell | cell − channel (paired) |", "|---|---|---|---|"]
     for feat in FEATURES:
         ch = [by[(feat, "channel", s)] for s in seeds if (feat, "channel", s) in by]
@@ -105,7 +106,8 @@ def write_report(rows: list[dict], out_dir: Path, header: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Phase 1.3: per-channel vs per-cell input scaling")
     ap.add_argument("--config", required=True)
-    ap.add_argument("--seeds", default="42,43,44")
+    ap.add_argument("--seeds", default="42,43,44", help="training seeds (init / batch order)")
+    ap.add_argument("--split-seed", type=int, default=None, help="split seed (default: train.split_seed or train.seed)")
     ap.add_argument("--features", default=",".join(FEATURES))
     ap.add_argument("--scalings", default=",".join(SCALINGS))
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VAL",
@@ -113,15 +115,10 @@ def main() -> int:
     args = ap.parse_args()
     setup_logging()
 
-    cfg_overrides: dict = {}
-    for item in args.set:   # same parsing as detector.py --set, so runs_root etc. apply here too
-        key, value = item.split("=", 1)
-        node = cfg_overrides
-        for part in key.split(".")[:-1]:
-            node = node.setdefault(part, {})
-        node[key.split(".")[-1]] = yaml.safe_load(value)
-    cfg = load_config(args.config, cfg_overrides)
+    cfg = load_config(args.config, overrides_from(args.set))
     seeds = [int(s) for s in args.seeds.split(",")]
+    split_seed = args.split_seed if args.split_seed is not None else (
+        cfg.train.split_seed if cfg.train.split_seed is not None else cfg.train.seed)
     features = args.features.split(",")
     scalings = args.scalings.split(",")
     for f in features:
@@ -134,9 +131,10 @@ def main() -> int:
     log.info("%d runs (%s x %s x seeds %s) -> %s", len(jobs), features, scalings, seeds, out_dir)
     rows = []
     for k, (feat, scaling, seed) in enumerate(jobs, 1):
-        name = f"{feat}_{scaling}_s{seed}"
+        name = f"{feat}_{scaling}_split{split_seed}_s{seed}"
         run_dir = out_dir / name
-        overrides = FEATURES[feat] + [f"model.scaling={scaling}", f"train.seed={seed}"] + args.set
+        overrides = FEATURES[feat] + [f"model.scaling={scaling}", f"train.seed={seed}",
+                                      f"train.split_seed={split_seed}"] + args.set
         if (run_dir / "results.json").exists():
             log.info("[%d/%d] %s: already done", k, len(jobs), name)
             res = json.loads((run_dir / "results.json").read_text())

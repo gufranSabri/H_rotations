@@ -184,7 +184,7 @@ def train(cfg: Config, dataset_name: str, run_name: str | None = None) -> dict:
         full.labels,
         val_fraction=cfg.train.val_fraction,
         test_fraction=cfg.train.test_fraction,
-        seed=cfg.train.seed,
+        seed=cfg.train.seed if cfg.train.split_seed is None else cfg.train.split_seed,
         cache=run_dir / "split.json",
     )
     logger.info("split        : train %d | val %d | heldout %d",

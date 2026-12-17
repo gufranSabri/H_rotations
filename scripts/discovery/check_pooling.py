@@ -13,8 +13,8 @@
 # bf16 on MPS (fp16/bf16 on CUDA), so Q/K carry bf16 rounding (~5e-3 seen on
 # Qwen2.5-1.5B): the default tolerance is 2e-2, not fp16's ~1e-3.
 #
-# Weights are read on CPU from the local Hugging Face cache only (no LLM is
-# loaded, nothing is downloaded). Exits 1 if any check fails.
+# Weights are read on CPU from the local Hugging Face cache only (src/reads/weights.py:
+# no LLM is loaded, nothing is downloaded). Exits 1 if any check fails.
 #
 #   python scripts/discovery/check_pooling.py --config configs/truthfulqa/qwen2.5_1.5b.yaml
 
@@ -22,53 +22,23 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
-import torch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from common import overrides_from  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.extract.reads import READS_DIR, load_reads  # noqa: E402
+from src.reads.weights import load_qk_weights  # noqa: E402
 from src.utils.logger import get_logger, setup_logging  # noqa: E402
 
 log = get_logger("check_pooling")
 
-# model.layers.{l}.self_attn.q_proj.weight (LLaMA, Qwen) / model.decoder.layers.{l}... (OPT)
-_PROJ_KEY = re.compile(r"layers\.(\d+)\.self_attn\.([qk])_proj\.(weight|bias)$")
-
-
-def load_qk_weights(model_name: str) -> dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor | None]]:
-    # {("Q"|"K", layer): (W (out, hidden), b (out,) or None)}, float64 on CPU, from the local cache.
-    from huggingface_hub import snapshot_download
-    from safetensors import safe_open
-
-    try:
-        wdir = Path(snapshot_download(model_name, allow_patterns=["*.safetensors"], local_files_only=True))
-    except Exception as e:
-        raise SystemExit(f"{model_name} weights are not in the local HF cache ({e}); "
-                         f"run extraction first, which downloads them") from e
-    raw: dict[tuple[str, int, str], torch.Tensor] = {}
-    for f in sorted(wdir.glob("*.safetensors")):
-        with safe_open(f, "pt") as sf:
-            for k in sf.keys():
-                m = _PROJ_KEY.search(k)
-                if m:
-                    raw[(m.group(2).upper(), int(m.group(1)), m.group(3))] = sf.get_tensor(k).double()
-    out = {}
-    for (v, layer, kind) in raw:
-        if kind == "weight":
-            out[(v, layer)] = (raw[(v, layer, "weight")], raw.get((v, layer, "bias")))
-    if not out:
-        raise SystemExit(f"no q_proj/k_proj weights found under {wdir}")
-    return out
-
-
-def block_mean(x: np.ndarray | torch.Tensor, n_segments: int):
+def block_mean(x: np.ndarray, n_segments: int):
     return x.reshape(*x.shape[:-1], n_segments, -1).mean(-1)
 
 
@@ -77,29 +47,31 @@ def rel_err(rebuilt: np.ndarray, stored: np.ndarray) -> float:
 
 
 def project_pooled(N: np.ndarray, weights, view: str, n_layers: int, n_segments: int) -> np.ndarray:
-    # (1 + T, L, hidden) -> (1 + T, L, M): block-mean of W N + b per layer.
-    Nt = torch.from_numpy(np.asarray(N, dtype=np.float64))
+    # (1 + T, L, hidden) -> (1 + T, L, M): block-mean of W N + b per layer. float32 is ~1e-6
+    # relative, far below the bf16 tolerance, and avoids recasting 4096 x 4096 weights per example.
+    N = np.asarray(N, dtype=np.float32)
     cols = []
     for layer in range(n_layers):
         W, b = weights[(view, layer)]
-        y = Nt[:, layer] @ W.T
+        y = N[:, layer] @ W.T
         if b is not None:
             y = y + b
         cols.append(block_mean(y, n_segments))
-    return torch.stack(cols, 1).numpy()
+    return np.stack(cols, 1).astype(np.float64)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0] if __doc__ else None)
     ap.add_argument("--config", required=True)
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VAL", help="config override, as in detector.py")
     ap.add_argument("--tol", type=float, default=2e-2, help="max relative error for Q/K (bf16-aware)")
     ap.add_argument("--tol-reads", type=float, default=5e-3, help="max relative error for pooled N/X vs hsn/hs (fp16 storage)")
     ap.add_argument("--limit", type=int, default=None, help="check only the first N examples")
-    ap.add_argument("--out", default=None, help="report JSON (default runs/discovery/{dataset}/{llm}/check_pooling.json)")
+    ap.add_argument("--out", default=None, help="report JSON (default runs/discovery/{dataset}/{llm}/check_pooling/check_pooling.json)")
     args = ap.parse_args()
     setup_logging()
 
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, overrides_from(args.set))
     pair = cfg.pair_dir(cfg.dataset.name, cfg.llm.alias)
     reads_root, default_root = pair / READS_DIR, cfg.example_dir()
     for root in (reads_root, default_root):
@@ -181,7 +153,7 @@ def main() -> int:
         log.error("%d examples with mismatched shapes, e.g. %s", len(bad_shape), bad_shape[:5])
     report["pass"] = bool(ok)
 
-    out = Path(args.out) if args.out else Path(cfg.runs_root) / "discovery" / cfg.dataset.name / cfg.llm.alias / "check_pooling.json"
+    out = Path(args.out) if args.out else Path(cfg.runs_root) / "discovery" / cfg.dataset.name / cfg.llm.alias / "check_pooling" / "check_pooling.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
     log.info("%s -> %s", "GATE PASSED" if ok else "GATE FAILED", out)

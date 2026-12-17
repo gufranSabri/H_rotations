@@ -75,6 +75,9 @@ class ExtractConfig:
     pool: str = "mean"
     # Field type, one of VALID_SOURCES; with pool and n_segments it picks the variant dir.
     source: str = "qkv"
+    # Train/test on a corpus directory by name instead (e.g. dirs_A1, a direction set
+    # written by scripts/discovery/build_corpora.py). Never set it for extraction.
+    corpus: str | None = None
 
 
 @dataclass
@@ -134,6 +137,9 @@ class TrainConfig:
     epochs: int = 20
     patience: int = 8
     seed: int = 42
+    # Seed of the train/val/test split. null -> `seed`, as in paper 1. Fix it to vary
+    # only the init/order across seeds while every run sees the same test examples.
+    split_seed: int | None = None
     num_workers: int = 4
     val_fraction: float = 0.1   # of the non-test examples
     test_fraction: float = 0.25
@@ -158,7 +164,8 @@ class Config:
         return Path(root or self.data_root) / dataset_name / llm_alias
 
     def dataset_dir_for(self, dataset_name: str, llm_alias: str, root: str | None = None) -> Path:
-        return self.pair_dir(dataset_name, llm_alias, root=root) / self.variant_name(llm_alias)
+        name = self.extract.corpus or self.variant_name(llm_alias)
+        return self.pair_dir(dataset_name, llm_alias, root=root) / name
 
     def variant_name(self, llm_alias: str | None = None) -> str:
         # Checked against the model's own canonical n_segments, so Qwen2.5-7B's baked-in M=32 is "default".

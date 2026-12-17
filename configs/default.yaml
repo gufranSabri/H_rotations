@@ -18,6 +18,7 @@ extract:
   batch_size: 8 # examples generated together; purely a speed knob
   n_segments: null # M. null -> use the model's layer count => SQUARE field
   l_eff: null # null -> keep the model's L. Must stay null for steering.
+  corpus: null # train/test on this corpus dir under {data_root}/{dataset}/{llm}/ (e.g. dirs_A1) instead of the variant
 
 labeling:
   scheme: llm_judge # exact_match | bleurt | llm_judge | ollama_judge
@@ -53,6 +54,7 @@ train:
   epochs: 20
   patience: 8
   seed: 42
+  split_seed: null # null -> seed (paper 1); fix it so seeds vary init only, not the test set
   num_workers: 4
   val_fraction: 0.1 # stratified early-stopping slice of the non-test examples
   test_fraction: 0.25

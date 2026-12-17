@@ -8,10 +8,10 @@ QKV-Lens's code and style, then grows the new method on top.
 
 | Decision | Value |
 |---|---|
-| Datasets for initial work | TruthfulQA only (817 questions) |
+| Datasets for initial work | Phase 1: **TriviaQA** (10k questions), labelled by a local Ollama judge. TruthfulQA (817) proved too noisy (see 1.3) and served only to build and check the code |
 | First model | LLaMA-3.1-8B (bf16, about 16 GB). OPT-6.7B and Qwen2.5-7B follow |
 | Paper 1 corpora | Not available locally. **Re-extract and relabel from scratch** |
-| Hardware | 36 GB Apple Silicon Mac for development, CUDA cluster later. Code picks cuda > mps > cpu on its own |
+| Hardware | 36 GB Apple Silicon Mac for code checks on Qwen2.5-1.5B; **Phase 1 runs on the CUDA cluster** (`phase1.sh`). Code picks cuda > mps > cpu on its own |
 | Phase 2 direction | The rest of the codebase gets rebuilt around the new method. QKV stays only as the baseline producer |
 
 ### What re-extracting changes
@@ -65,26 +65,65 @@ on both the QKV field and the hsn field. Other changes needed with current libra
 Setup: `python3.11 -m venv .venv && source .venv/bin/activate && bash scripts/install.sh`.
 Note that `exact_match` labels about 95% of TruthfulQA answers as hallucinated, so it can't serve even as a quick stand-in. Use the judge.
 
-## Phase 1: discovery (plan §3–6, TruthfulQA × LLaMA first)
+## Phase 1: discovery (plan §3–6), TriviaQA × LLaMA-3.1-8B
 
-Each script follows QKV-Lens conventions:
-- a header comment on *why*,
-- `argparse` with `--configs alias=path ...`,
-- a resumable cache,
-- CSVs in `docs/tables/discovery/` and figures in `docs/figures/discovery/`,
-- a `run_*.sh` driver.
+**Run it:** `bash phase1.sh` (every stage, in order) or `bash phase1.sh ladder signal` (named stages).
+Every stage is resumable. Each writes its own folder under `runs/discovery/{dataset}/{llm}/`,
+and `report` stitches them into `phase1_report.md` there, so everything can be reviewed at once.
 
-| # | File | Plan § | Does |
-|---|---|---|---|
-| 1.1 | `src/extract/run_extraction.py` (new `--methods reads`) + `src/extract/reads.py` | 3 | From the same decode as `default/`, writes `{pair}/reads/{idx}/`: N per token `(1+T, L, D)` fp16; raw pre-norm layer input per token (also gives `hs` and `hsn` offline); per-token log-prob and entropy. Hooks: forward pre-hooks on each layer's `q_proj` (N) and `input_layernorm` (raw). About 10 GB per model on TruthfulQA |
-| 1.2 | `scripts/discovery/check_pooling.py` | 3 | Pooled Q/K from N and `W_Q`/`W_K` (row-block means, plus bias for OPT/Qwen) vs `default/tokens.npy`. **Gate: must pass before anything below** |
-| 1.3 | `src/data/dataset.py` (per-cell scaling, off by default) + `scripts/discovery/scaling_test.py` | 4.0 | One mean/std per (layer, segment) from train only. Retrains paper 1's detector on hs, hsn, Q+K with both scalings |
-| 1.4 | `scripts/discovery/build_corpora.py` | 4.1, 11 | Writes any direction set as a corpus in the existing format (`tokens.npy (1+T, L, M, 1)`, `manifest.jsonl`, `geometry.json`). `src/train.py` then trains on it unchanged |
-| 1.5 | `scripts/discovery/ladder.py` | 4.1–4.2 | Rows A0–A5 for Q and K, plus width-matched 64. Linear probe on all rows and seeds; full detector (3 seeds) on A1–A5 and Q+K. Weights read from safetensors on CPU, so no LLM is loaded |
-| 1.6 | `scripts/discovery/signal_kept.py` | 4.3–4.4 | Shrinkage-LDA d′ ratio per feature and layer; signal-kept vs AUROC scatter; per-head gain map of δ vs 1,000 covariance-matched random directions |
-| 1.7 | `scripts/discovery/marker_identity.py` | 5 | Marker score vs confidence, length, question category: Spearman, candidates/marker/both AUROC, matched bins. No PopQA, so no familiarity or swap test yet |
-| 1.8 | `src/reads/directions.py` | 6.2 | Group-robust, nuisance-penalised directions: `scipy.linalg.eigh(S_signal, S_noise + γ S_nuis + λI)`. G=1, r=1, γ=0 reduces to LDA, which serves as a unit test |
-| 1.9 | `scripts/discovery/detector_eval.py` | 6.3–6.5 | Small (token-mean + logistic) and full (paper 1 detector) versions against: Q+K, pooled H/N, best single-layer probe, HalluTracer-style averaged probes, random/PCA at the same r, perplexity |
+| # | Stage (`phase1.sh`) | Code | Plan § | Writes |
+|---|---|---|---|---|
+| 1.1 | `extract`, `label` | `detector.py extract --methods qkv-lens,reads --variants hs,hsn`, `label --mode ollama` | 3 | `data/.../{default,hs,hsn,reads}/` |
+| 1.2 | `pooling` | `scripts/discovery/check_pooling.py` | 3 | `check_pooling/check_pooling.json`. **Gate** |
+| 1.3 | `scaling` | `model.scaling` in `src/data/dataset.py` + `scaling_test.py` | 4.0 | `scaling_test/scaling_test.{csv,md}` |
+| 1.4 | `summary` | `summarize_reads.py` (`src/reads/data.py`); corpora via `src/reads/corpora.py` / `build_corpora.py` | 3, 11 | `data/.../reads_summary/`, `split.json`, `summary/summary.md` |
+| 1.5 | `ladder` | `ladder.py` (`src/reads/features.py`) | 4.1–4.2 | `ladder/{probe,rows,bootstrap,detector}.csv`, `ladder.md` |
+| 1.6 | `signal` | `signal_kept.py` | 4.3–4.4 | `signal_kept/` CSVs, `scatter.png`, `gain_{q,k}.png`, `signal_kept.md` |
+| 1.7 | `marker` | `marker_identity.py` | 5 | `marker_identity/` CSVs, `marker_identity.md` |
+| 1.8 | (library) | `src/reads/directions.py`, `tests/test_directions.py` | 6.2 | |
+| 1.9 | `detector` | `detector_eval.py` | 6.3–6.5 | `detector_eval/` grid, ablation, baselines (+bootstrap, Holm), size, little data, prompt-only, full detector |
+| | `report` | `report.py` | | `phase1_report.md` |
+
+Shared library `src/reads/`: `weights.py` (W_Q/W_K from the local HF cache), `data.py` (split + summary),
+`features.py` (direction sets), `directions.py`, `probe.py` (probes, per-layer probe cache, bootstrap, Holm),
+`corpora.py`, `runs.py` (paper 1's detector as a subprocess).
+
+### Decisions made while building Phase 1
+
+1. **One split for everything.** `split.json` = `make_split` with `train.split_seed` (default: `train.seed`, 42), the same split
+   `detector.py train` builds. Every full-detector run fixes `train.split_seed`, so seeds vary only the init and batch order,
+   and every number is on the same test examples. (In 1.3 on Qwen/TruthfulQA, varying the split with the seed made most of the variance.)
+2. **Every feature is a direction set** `A: (L, r, D)` plus an offset, read from N or X. The ladder rows, random and PCA
+   directions, and ours all go through the same projection, probe and corpus code.
+3. **A4 without an SVD.** Replacing U with a Haar-random U′ and block-averaging gives `(1/√k) R W`, with R a random
+   orthonormal (m × out) frame (Haar invariance). This is the same distribution as the plan's construction, for much less compute.
+4. **Groups** (§6.2): TriviaQA has no categories, so k-means (G = 16) on the LLM's own prompt representation
+   (N at the prompt's last position, middle layer, PCA 50), fit on train. This needs no extra embedding model.
+5. **Nuisances**: length (log tokens) and question type (who / when / where / how many / other, from the question's first words).
+   Confidence is not a nuisance by default, because it may be the signal itself (`--nuisances` to change).
+6. **Per-cell scaling** for every full-detector run. Q+K is also run with paper 1's per-channel scaling, to connect to paper 1.
+7. **Marker tests (§5)** fit the "candidates + marker" model on train, with the marker's train scores out-of-fold (5-fold).
+8. **Settings** (r, γ, λ) are chosen on val with the small classifier. Test is used once per reported number.
+   Statistics: paired bootstrap (10,000) and Holm across baselines.
+9. **Not in Phase 1:** unseen-dataset tests (they need a second dataset), PopQA familiarity and swap tests,
+   gradient-descent directions, HARP, HalluShift, steering.
+
+### Rough cost (TriviaQA × LLaMA-3.1-8B, one GPU)
+
+- **Disk:** reads ≈ 0.5 MB per token, so about 40–50 GB for 10k short answers. The summary is about 8 GB.
+- **CPU stages:** 10–60 min each. The slowest are the per-layer 4,096-dim probes and `detector_eval`'s grid and little-data runs.
+- **Full detector:** 18 runs (scaling), 24 (ladder) and 3–6 (detector, Q+K and pooled N reused from the ladder).
+
+### Status
+
+**All Phase 1 code written and smoke-tested end to end on TruthfulQA × Qwen2.5-1.5B (2026-12-17).** Covered:
+- every stage ran;
+- the discovery split is identical to `train`'s;
+- a corpus built from N reproduces the hooked Q's per-cell statistics;
+- the full-detector path ran;
+- the unit tests pass.
+
+Real numbers wait for `phase1.sh` on the cluster.
 
 **1.1 status: code done and checked on Qwen2.5-1.5B (2026-12-17).**
 Run it as `extract --methods qkv-lens,reads --variants hs,hsn`, then `label --mode ollama`.
@@ -109,21 +148,24 @@ writes `runs/discovery/truthfulqa/qwen2.5_1.5b/check_pooling.json`. Max relative
 The check can fail. On example 00023: wrong layer gives 1.07, dropping the bias gives 0.40, Q vs the K channel gives 1.00.
 Weights are read from the local HF cache only (`local_files_only`), so the script never downloads.
 
-**Decision point** (plan §9), on TruthfulQA × LLaMA: decide the ladder story and whether the detector holds up on the same dataset.
-Then repeat 1.1–1.9 for OPT and Qwen.
+**1.3 on TruthfulQA × Qwen2.5-1.5B (3 seeds, each its own split):** test AUROC
+
+| Feature | per-channel | per-cell |
+|---|---|---|
+| hs | 69.9 ± 9.2 | 74.4 ± 8.2 |
+| hsn | 75.0 ± 3.7 | 75.8 ± 0.9 |
+| Q+K | 73.9 ± 5.9 | 75.6 ± 1.1 |
+
+- **Q+K − hsn under per-cell scaling:** −0.2 ± 0.6, a tie.
+- **Effect of per-cell scaling:** the seed spread shrinks a lot; the means barely move.
+- **Noise:** with ~53 correct answers in a ~200-example test set, about ±7 points of AUROC is noise. Validation is only 62 examples,
+  and several runs stopped at epoch 2–3.
+- **Conclusion:** TruthfulQA is too noisy for the ladder or detector decisions, which moved Phase 1 to TriviaQA.
+
+**Decision point** (plan §9), on TriviaQA × LLaMA: decide the ladder story and whether the detector holds up on the same dataset.
+Then repeat for OPT and Qwen.
 
 Later, not in the first pass: `scripts/discovery/steer.py` (§7), and PopQA for §5's familiarity and swap tests.
-
-### What TruthfulQA-only changes in the method and the stats
-
-1. **Groups:** use TruthfulQA's own `category` field (38 categories), merged into about 4–6 groups with at least 10 per class,
-   instead of k-means with G=16. There are about 550 training examples, which cannot support 16 groups × 20 per class.
-2. **Development decisions** (r, γ, λ, layer, ladder ordering): use 5 × 5-fold stratified CV on train+val.
-   The official `split.json` test slice (about 200 examples, ±5 AUROC points) is used once per final number.
-3. **The unseen-dataset claim** (the method's main pitch, plan §6.5.2) **cannot be tested** until a second dataset is extracted.
-   TruthfulQA settles the ladder story and the same-dataset detector only.
-4. **Familiarity:** TruthfulQA tests misconceptions rather than entity recall, so the familiarity hypothesis
-   is expected to be weaker here. The real test of it waits for PopQA.
 
 ## Phase 2: rebuild around the new method
 
