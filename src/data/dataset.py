@@ -210,6 +210,14 @@ def bucket_pool_tokens(field: torch.Tensor, n_buckets: int) -> torch.Tensor:
 def normalize(field: torch.Tensor, stats: dict, n_channels: int = N_CHANNELS) -> torch.Tensor:
     # Standardise per channel (Q, K, V separately) -- they have different
     # magnitudes under GQA, so a single global stat would let one dominate.
+    # Per-cell stats (compute_stats(scaling="cell")) carry their own (L, M, C) arrays.
+    if stats.get("scaling") == "cell":
+        mean = torch.tensor(stats["mean"], dtype=field.dtype)
+        std = torch.tensor(stats["std"], dtype=field.dtype)
+        if mean.shape != field.shape[1:]:
+            raise ValueError(f"per-cell stats are {tuple(mean.shape)} but the field is "
+                             f"{tuple(field.shape[1:])} (L, M, C): stats from another corpus?")
+        return (field - mean) / std.clamp(min=1e-6)
     names = PROJECTIONS if n_channels == N_CHANNELS else HIDDEN_STATE_CHANNELS
     mean = torch.tensor(
         [stats[p]["mean"] for p in names], dtype=field.dtype
@@ -224,30 +232,36 @@ def _set_stats(dataset, stats) -> None:
     dataset.stats = stats
 
 
-def compute_stats(dataset, indices: list[int], max_examples: int = 500) -> dict:
-    # Per-channel mean/std over a sample of the TRAINING split only (val/test
-    # here would leak into the model's input scaling).
+def compute_stats(dataset, indices: list[int], max_examples: int = 500, scaling: str = "channel") -> dict:
+    # Mean/std over a sample of the TRAINING split only (val/test here would
+    # leak into the model's input scaling). scaling="channel": one per channel,
+    # pooled over tokens, layers and segments (paper 1). scaling="cell": one per
+    # (layer, segment, channel), pooled over tokens only.
     # _load_raw is pre-collapse, so stats must use n_channels_on_disk, not n_channels.
     n_channels = getattr(dataset, "n_channels_on_disk", N_CHANNELS)
     names = PROJECTIONS if n_channels == N_CHANNELS else HIDDEN_STATE_CHANNELS
+    reduce_dims = (0,) if scaling == "cell" else (0, 1, 2)
 
-    sums = torch.zeros(n_channels, dtype=torch.float64)
-    sqs = torch.zeros(n_channels, dtype=torch.float64)
-    count = torch.zeros(n_channels, dtype=torch.float64)
-
+    sums = sqs = count = None
     sample = indices[:max_examples]
-    logger.info("computing normalisation stats over %d training examples", len(sample))
+    logger.info("computing per-%s normalisation stats over %d training examples", scaling, len(sample))
 
     for i in sample:
         x = dataset._load_raw(i).double()         # (T, L, M, n_channels)
-        sums += x.sum(dim=(0, 1, 2))
-        sqs += (x**2).sum(dim=(0, 1, 2))
-        count += x.shape[0] * x.shape[1] * x.shape[2]
+        s, q = x.sum(dim=reduce_dims), (x**2).sum(dim=reduce_dims)
+        n = x.numel() // x.shape[-1] if scaling == "channel" else x.shape[0]
+        sums = s if sums is None else sums + s
+        sqs = q if sqs is None else sqs + q
+        count = n if count is None else count + n
 
-    mean = sums / count.clamp(min=1)
-    var = (sqs / count.clamp(min=1)) - mean**2
+    count = max(count or 0, 1)
+    mean = sums / count
+    var = (sqs / count) - mean**2
     std = var.clamp(min=0).sqrt()
 
+    if scaling == "cell":
+        return {"scaling": "cell", "channels": list(names),
+                "mean": mean.tolist(), "std": std.clamp(min=1e-6).tolist()}
     return {
         p: {"mean": float(mean[k]), "std": float(max(std[k].item(), 1e-6))}
         for k, p in enumerate(names)

@@ -195,10 +195,16 @@ def train(cfg: Config, dataset_name: str, run_name: str | None = None) -> dict:
     logger.info("field size   : %s rows (L) x %s segments (M)", n_rows, n_segments)
 
     _section("normalisation (train split only)")
-    stats = compute_stats(full, train_idx)
-    (run_dir / "stats.json").write_text(json.dumps(stats, indent=2))
-    for proj, s in stats.items():
-        logger.info("norm %-3s: mean=%+.4f std=%.4f", proj, s["mean"], s["std"])
+    stats = compute_stats(full, train_idx, scaling=cfg.model.scaling)
+    (run_dir / "stats.json").write_text(json.dumps(stats))
+    if stats.get("scaling") == "cell":
+        std = np.asarray(stats["std"])
+        for c, name in enumerate(stats["channels"]):
+            logger.info("norm %-3s: per-cell std %.4g .. %.4g (median %.4g) over %d x %d cells",
+                        name, std[..., c].min(), std[..., c].max(), np.median(std[..., c]), *std.shape[:2])
+    else:
+        for proj, s in stats.items():
+            logger.info("norm %-3s: mean=%+.4f std=%.4f", proj, s["mean"], s["std"])
 
     _set_stats(full, stats)
 

@@ -41,6 +41,7 @@ model:
   layer_permute_seed: null # null keeps true layer order
   segment_permute_seed: null # null keeps true segment (M) order
   collapse_axis: null # M | L | channels; null collapses nothing (won collapse_axis_ablation.csv)
+  scaling: channel # channel: one mean/std per channel (paper 1) | cell: one per (layer, segment, channel)
 
 train:
   batch_size: 8

@@ -125,7 +125,8 @@ def test(
             "recomputing normalization stats from %s (recompute_stats=True)",
             source.origin,
         )
-        stats = compute_stats(source, list(range(len(source))))
+        stats = compute_stats(source, list(range(len(source))),
+                              scaling=stats.get("scaling", "channel"))
     source.stats = stats
 
     # Restrict to the held-out rows when the model was trained on this

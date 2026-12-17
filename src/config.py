@@ -24,6 +24,7 @@ VALID_SCHEMES = ("exact_match", "bleurt", "llm_judge", "ollama_judge")
 VALID_SOURCES = ("qkv", "hidden-states", "hidden-states-normed")
 VALID_COLLAPSE_AXES = ("M", "L", "channels")
 VALID_TOKEN_ROWS = ("generated", "prompt", "all")
+VALID_SCALINGS = ("channel", "cell")
 DEFAULT_VARIANT = "default"
 SOURCE_TAGS = {"qkv": "qkv", "hidden-states": "hs", "hidden-states-normed": "hsn"}
 # What `extract --variants all` saves on top of the config's own variant.
@@ -112,6 +113,10 @@ class ModelConfig:
     # averaging, at data-loading time. One of "M", "L", "channels". null
     # collapses nothing. Mutually exclusive with layer_permute_seed.
     collapse_axis: str | None = None
+    # Input standardisation, fitted on the train split only. "channel": one mean/std per
+    # channel shared by every layer and segment (paper 1). "cell": one per (layer, segment,
+    # channel), so deep layers and outlier coordinates cannot dominate (plan section 4.0).
+    scaling: str = "channel"
 
 
 @dataclass
@@ -264,6 +269,8 @@ class Config:
                 "mutually exclusive: averaging Q/K/V into one channel leaves "
                 "nothing for a per-projection keep-list to select."
             )
+        if m.scaling not in VALID_SCALINGS:
+            raise ValueError(f"model.scaling must be one of {VALID_SCALINGS}, got {m.scaling!r}")
         if la.scheme not in VALID_SCHEMES:
             raise ValueError(f"labeling.scheme must be one of {VALID_SCHEMES}")
 
