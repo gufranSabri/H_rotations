@@ -1,0 +1,9 @@
+# truthfulqa x facebook/opt-6.7b   [QKV-Lens/HalluShift setting]
+# geometry: L=32  D=4096  -> 32x32 per view
+llm:
+  name: facebook/opt-6.7b
+  alias: opt_6.7b
+
+dataset:
+  name: truthfulqa
+  n_samples: 817

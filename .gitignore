@@ -1,0 +1,25 @@
+# read-only reference copy of the QKV-Lens repo (its own git repo)
+/docs/QKV-Lens/
+# extracted features and reads (huge)
+/data/
+# training outputs
+/runs/
+# downloaded model weights (e.g. BLEURT)
+/models/
+# rendered figures and discovery caches
+/figs/
+/docs/cache/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+scripts/.env
+
+# OS
+.DS_Store
+
+# local Claude settings
+.claude/settings.local.json
