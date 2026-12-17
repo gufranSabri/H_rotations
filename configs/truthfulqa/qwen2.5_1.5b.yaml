@@ -1,4 +1,4 @@
-# truthfulqa x Qwen/Qwen2.5-1.5B   [smoke test only -- not a paper setting]
+# truthfulqa x Qwen/Qwen2.5-1.5B   [Mac development model until LLaMA-3.1-8B is available -- not a paper setting]
 # geometry: L=28  D_q=1536 D_kv=256 -> M=L fails (256 % 28), so M=32 like Qwen2.5-7B
 # Small enough to run extract -> label -> train end to end on a laptop in minutes.
 llm:

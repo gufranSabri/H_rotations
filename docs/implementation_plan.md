@@ -95,6 +95,20 @@ Checks on 24 examples:
 5e-3 is bf16 rounding, because the LLM computes Q in bf16. **check_pooling's tolerance must allow for bf16** (about 1e-2 relative), not fp16.
 Size: Qwen-1.5B uses about 2.3 MB per example. LLaMA-8B will use about 0.5 MB per token, so about 6 GB for TruthfulQA.
 
+**Development model:** the LLaMA-3.1-8B download is too slow on the current connection, so 1.2 onward is developed on
+TruthfulQA × Qwen2.5-1.5B (`configs/truthfulqa/qwen2.5_1.5b.yaml`), labelled with the Novita judge (`label --mode api`).
+815 examples: 603 hallucinated, 212 correct. These numbers are for building the method, not for the paper.
+
+**1.2 status: gate PASSED on TruthfulQA × Qwen2.5-1.5B, all 815 examples (2026-12-17).**
+`python scripts/discovery/check_pooling.py --config configs/truthfulqa/qwen2.5_1.5b.yaml`
+writes `runs/discovery/truthfulqa/qwen2.5_1.5b/check_pooling.json`. Max relative error:
+- Q 6.2e-3, K 5.1e-3 (tolerance 2e-2);
+- pooled N vs hsn 4.8e-4, pooled X vs hs 4.8e-4 (tolerance 5e-3);
+- C sane on every example.
+
+The check can fail. On example 00023: wrong layer gives 1.07, dropping the bias gives 0.40, Q vs the K channel gives 1.00.
+Weights are read from the local HF cache only (`local_files_only`), so the script never downloads.
+
 **Decision point** (plan §9), on TruthfulQA × LLaMA: decide the ladder story and whether the detector holds up on the same dataset.
 Then repeat 1.1–1.9 for OPT and Qwen.
 
