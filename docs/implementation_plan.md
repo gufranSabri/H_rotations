@@ -86,6 +86,15 @@ Each script follows QKV-Lens conventions:
 | 1.8 | `src/reads/directions.py` | 6.2 | Group-robust, nuisance-penalised directions: `scipy.linalg.eigh(S_signal, S_noise + γ S_nuis + λI)`. G=1, r=1, γ=0 reduces to LDA, which serves as a unit test |
 | 1.9 | `scripts/discovery/detector_eval.py` | 6.3–6.5 | Small (token-mean + logistic) and full (paper 1 detector) versions against: Q+K, pooled H/N, best single-layer probe, HalluTracer-style averaged probes, random/PCA at the same r, perplexity |
 
+**1.1 status: code done and checked on Qwen2.5-1.5B (2026-12-17).**
+Run it as `extract --methods qkv-lens,reads --variants hs,hsn`, then `label --mode ollama`.
+Checks on 24 examples:
+- pooled N equals `hsn` and pooled X equals `hs` (one-layer shift) to 4e-4, which is fp16 rounding;
+- `W_Q`·N + b and `W_K`·N + b, block-averaged, match the hooked field to about 5e-3 relative.
+
+5e-3 is bf16 rounding, because the LLM computes Q in bf16. **check_pooling's tolerance must allow for bf16** (about 1e-2 relative), not fp16.
+Size: Qwen-1.5B uses about 2.3 MB per example. LLaMA-8B will use about 0.5 MB per token, so about 6 GB for TruthfulQA.
+
 **Decision point** (plan §9), on TruthfulQA × LLaMA: decide the ladder story and whether the detector holds up on the same dataset.
 Then repeat 1.1–1.9 for OPT and Qwen.
 

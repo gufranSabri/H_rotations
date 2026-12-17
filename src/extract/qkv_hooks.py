@@ -123,6 +123,20 @@ def get_decoder_layers(model) -> nn.ModuleList:
     )
 
 
+# The norm whose output feeds q_proj/k_proj/v_proj; its INPUT is the raw residual stream entering the layer.
+_ATTN_NORM_NAMES = ("input_layernorm", "self_attn_layer_norm", "ln_1")   # Llama/Qwen, OPT, GPT-2
+
+
+def get_attn_norm(model, layer_idx: int) -> nn.Module:
+    layer = get_decoder_layers(model)[layer_idx]
+    for name in _ATTN_NORM_NAMES:
+        if hasattr(layer, name):
+            return getattr(layer, name)
+    raise AttributeError(
+        f"layer {layer_idx} has none of {_ATTN_NORM_NAMES}; add this model's pre-attention norm name"
+    )
+
+
 def get_projection(model, layer_idx: int, view: str) -> nn.Module:
     # Shared by the read path (hooks below) and the future steering write
     # path, so both address the identical module.
@@ -211,10 +225,14 @@ class QKVCapture:
 
 
 @contextmanager
-def qkv_hooks(model, batch_size: int = 1, capture_normed_inputs: bool = False):
+def qkv_hooks(
+    model, batch_size: int = 1, capture_normed_inputs: bool = False, capture_raw_inputs: bool = False,
+):
     # Attaches Q/K/V hooks for the context's duration; recording starts OFF so
     # a prefill pass can run unrecorded (capture_all toggles _recording).
     # capture_normed_inputs adds view "N": q_proj's input, i.e. the layer's pre-attention norm output.
+    # capture_raw_inputs adds view "X": that norm's input, the raw residual stream entering the layer
+    # (HF's hidden_states[l] for layer l, including the embeddings at l=0, which hidden_states[1:] lacks).
     geom = read_geometry(model)
     layers = get_decoder_layers(model)
     if len(layers) != geom.n_layers:
@@ -222,7 +240,7 @@ def qkv_hooks(model, batch_size: int = 1, capture_normed_inputs: bool = False):
             f"config says {geom.n_layers} layers but found {len(layers)} modules"
         )
 
-    views = (*VIEWS, "N") if capture_normed_inputs else VIEWS
+    views = (*VIEWS, *(["N"] if capture_normed_inputs else []), *(["X"] if capture_raw_inputs else []))
     capture = QKVCapture(n_layers=geom.n_layers, views=views, batch_size=batch_size)
     handles = []
 
@@ -231,9 +249,9 @@ def qkv_hooks(model, batch_size: int = 1, capture_normed_inputs: bool = False):
             capture.record(view, layer_idx, output)
         return hook
 
-    def make_pre_hook(layer_idx: int):
+    def make_pre_hook(view: str, layer_idx: int):
         def hook(_module, inputs):
-            capture.record("N", layer_idx, inputs[0])
+            capture.record(view, layer_idx, inputs[0])
         return hook
 
     try:
@@ -243,7 +261,10 @@ def qkv_hooks(model, batch_size: int = 1, capture_normed_inputs: bool = False):
                 handles.append(proj.register_forward_hook(make_hook(view, layer_idx)))
             if capture_normed_inputs:
                 q_proj = get_projection(model, layer_idx, "Q")
-                handles.append(q_proj.register_forward_pre_hook(make_pre_hook(layer_idx)))
+                handles.append(q_proj.register_forward_pre_hook(make_pre_hook("N", layer_idx)))
+            if capture_raw_inputs:
+                norm = get_attn_norm(model, layer_idx)
+                handles.append(norm.register_forward_pre_hook(make_pre_hook("X", layer_idx)))
         yield capture
     finally:
         for h in handles:
@@ -277,6 +298,19 @@ def left_pad_batch(
     return input_ids, attention_mask
 
 
+CONF_COLUMNS = ("logprob", "entropy")   # activations["C"] columns, per generated token
+
+
+def _confidence(logits: torch.Tensor) -> torch.Tensor:
+    # logits (B, vocab) -> (B, 2): log-prob of the greedy (argmax) token and the
+    # entropy of the full next-token distribution, in nats. float32: a bf16
+    # log_softmax over a 128k vocab loses the tail that entropy sums over.
+    logp = logits.float().log_softmax(dim=-1)
+    top = logp.max(dim=-1).values
+    entropy = -(logp.exp() * logp).sum(dim=-1)
+    return torch.stack([top, entropy], dim=-1).to("cpu")
+
+
 @torch.no_grad()
 def capture_all(
     model,
@@ -287,6 +321,7 @@ def capture_all(
     capture_generate_outputs: bool = False,
     capture_hidden_states: bool = False,
     capture_normed_hidden_states: bool = False,
+    capture_reads: bool = False,
 ) -> list[tuple[dict[str, torch.Tensor], torch.Tensor]] | list[tuple[dict, torch.Tensor, dict]]:
     # Greedy-generates and captures per-layer Q/K/V for every generated token.
     # Drives the decode loop by hand (not model.generate) since generate()
@@ -306,6 +341,11 @@ def capture_all(
     #
     # capture_normed_hidden_states: adds activations["HN"] (1 + T_i, L, D), rows = q_proj inputs of layers 1..L-1, then final-normed hidden_states[-1],
     # and activations["N"] (1 + T_i, L, D), the unshifted q_proj input of each layer (Q/K/V = linear maps of N at the same index).
+    #
+    # capture_reads: adds activations["N"] (q_proj input), ["X"] (raw residual
+    # entering the pre-attention norm), both (1 + T_i, L, hidden), and ["C"]
+    # (1 + T_i, 2): CONF_COLUMNS of the distribution each generated token was
+    # picked from, row 0 NaN (the prompt row has no token) so every view slices alike.
     #
     # Returns a list of B (activations, generated_ids) pairs, or with
     # capture_generate_outputs, (activations, generated_ids, generate_outputs)
@@ -338,7 +378,13 @@ def capture_all(
     want_hidden = capture_hidden_states or capture_normed_hidden_states
     decode_kwargs = {**extra_kwargs, "output_hidden_states": True} if want_hidden else extra_kwargs
 
-    with qkv_hooks(model, batch_size=B, capture_normed_inputs=capture_normed_hidden_states) as capture:
+    step_conf: list[list] = [[] for _ in range(B)]
+
+    with qkv_hooks(
+        model, batch_size=B,
+        capture_normed_inputs=capture_normed_hidden_states or capture_reads,
+        capture_raw_inputs=capture_reads,
+    ) as capture:
         # ---- PREFILL: consume the prompt. Only its last position is kept (row 0). ----
         capture._recording = False
         capture._prefill = True
@@ -351,6 +397,8 @@ def capture_all(
             prompt_hidden = torch.stack(out.hidden_states[1:], dim=1)[:, :, -1].detach().to("cpu", torch.float32)
         past = out.past_key_values
         next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)  # (B, 1)
+        # Confidence of next_token, kept until that token is appended to `generated`.
+        pending_conf = _confidence(out.logits[:, -1, :]) if capture_reads else None
 
         if attention_mask is not None:
             running_mask = attention_mask
@@ -401,6 +449,8 @@ def capture_all(
             for i in range(B):
                 if not finished[i]:
                     generated[i].append(int(next_token[i, 0].item()))
+                    if capture_reads:
+                        step_conf[i].append(pending_conf[i])
                     if want_hidden:
                         step_hidden[i].append(hidden[i])
                     if capture_generate_outputs:
@@ -416,12 +466,15 @@ def capture_all(
                         step_logits[i].append(out.logits[i : i + 1, -1].detach().cpu())
 
             next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+            if capture_reads:
+                pending_conf = _confidence(out.logits[:, -1, :])
 
         capture._recording = False
 
     if all(not g for g in generated):
         views = (*VIEWS, *(["H"] if capture_hidden_states else []),
-                 *(["HN", "N"] if capture_normed_hidden_states else []))
+                 *(["HN", "N"] if capture_normed_hidden_states else []),
+                 *(["N", "X", "C"] if capture_reads else []))
         empty = [
             ({v: torch.empty(0) for v in views}, torch.empty(0, dtype=torch.long))
             for _ in range(B)
@@ -459,6 +512,13 @@ def capture_all(
                 torch.cat([rows["N"][:, 1:], rows["H"][:, -1:]], dim=1) if n_gen else torch.empty(0)
             )
             row_out["N"] = rows["N"] if n_gen else torch.empty(0)
+        if capture_reads:
+            row_out["N"] = rows["N"] if n_gen else torch.empty(0)
+            row_out["X"] = rows["X"] if n_gen else torch.empty(0)
+            row_out["C"] = (
+                torch.cat([torch.full((1, len(CONF_COLUMNS)), float("nan")), torch.stack(step_conf[i])])
+                if n_gen else torch.empty(0)
+            )
         gen_ids_tensor = torch.tensor(generated[i], dtype=torch.long, device=device)
         if not capture_generate_outputs:
             results.append((row_out, gen_ids_tensor))

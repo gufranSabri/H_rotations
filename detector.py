@@ -27,8 +27,11 @@ from src.utils.logger import setup_logging
 
 
 def _hf_login() -> None:
-    import os
+    # scripts/.env (HF_TOKEN, NOVITA_API_KEY) fills in whatever the shell left unset.
+    from src.label.llm_judge import _load_dotenv
+    from src.config import REPO_ROOT
 
+    _load_dotenv(REPO_ROOT / "scripts" / ".env")
     token = os.environ.get("HF_TOKEN")
     if not token:
         return
@@ -85,8 +88,9 @@ def main(argv=None) -> int:
                       help="re-extract examples that already have tokens.npy")
     p_ex.add_argument(
         "--methods", default="qkv-lens",
-        help="comma-separated: which scripts/reproducing_baselines/ pipeline(s) to also "
-             "feed from this SAME generation (default: qkv-lens only). "
+        help="comma-separated: which pipeline(s) to also feed from this SAME generation "
+             "(default: qkv-lens only). 'reads' saves un-pooled N/X + per-token confidence "
+             "to {pair}/reads/ for the direction analyses. "
              "'hallushift' adds hidden_states/attentions capture and forces "
              "batch_size=1 + eager attention for the whole run. 'haloscope' is "
              "accepted but NOT extracted here -- see scripts/reproducing_baselines/"

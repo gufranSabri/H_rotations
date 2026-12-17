@@ -30,6 +30,9 @@
 #               {data_root}/hallushift/{dataset}/{llm_alias}/rows.jsonl.
 #               Forces batch_size=1 and attn_implementation="eager" for the
 #               whole run (capture_all requires it).
+#   reads       Also writes the un-pooled N / X / confidence corpus to
+#               {data_root}/{dataset}/{llm_alias}/reads/ (src/extract/reads.py),
+#               the input of every direction-based analysis. Batched like qkv-lens.
 #   haloscope   Not implemented here -- runs as its own separate phase
 #               (scripts/reproducing_baselines/haloscope/), not from this loop.
 
@@ -49,6 +52,7 @@ from src.config import Config
 from src.extract.datasets import load_examples
 from src.extract.hallushift_features import build_hallushift_row
 from src.extract.qkv_hooks import VIEWS, capture_all, left_pad_batch, read_geometry
+from src.extract.reads import is_read, reads_dir, write_reads, write_reads_geometry
 from src.extract.tensor_ops import (
     PROJECTIONS,
     build_feature_field,
@@ -63,8 +67,8 @@ from src.utils.progress import progress
 logger = get_logger(__name__)
 
 # "haloscope" is accepted by --methods but handled by its own separate script.
-KNOWN_METHODS = ("qkv-lens", "hallushift", "haloscope")
-SHARED_GENERATION_METHODS = ("qkv-lens", "hallushift")
+KNOWN_METHODS = ("qkv-lens", "reads", "hallushift", "haloscope")
+SHARED_GENERATION_METHODS = ("qkv-lens", "reads", "hallushift")
 
 
 def load_llm(cfg: Config, require_eager_attention: bool = False):
@@ -283,6 +287,7 @@ def run_extraction(
     if unknown:
         raise ValueError(f"unknown method(s) {sorted(unknown)}; known: {KNOWN_METHODS}")
     want_hallushift = "hallushift" in methods
+    want_reads = "reads" in methods
 
     variant_cfgs = {cfg.variant_name(): cfg}
     for name in variants:
@@ -292,6 +297,9 @@ def run_extraction(
     logger.info("variants: %s", ", ".join(roots))
     hs_dir = hallushift_dir(cfg)
     hs_rows_path = hs_dir / "rows.jsonl"
+    reads_root = reads_dir(cfg)
+    # Every corpus with its own manifest: the variants, plus reads/ when asked.
+    manifest_roots = [*roots.values(), *([reads_root] if want_reads else [])]
 
     # Fastest possible pre-check: every requested variant's manifest.jsonl
     # existing (no content read) is treated as proof a prior non-chunked run
@@ -303,7 +311,7 @@ def run_extraction(
     # Chunked runs share one manifest across chunks, so this can't tell
     # whether THIS chunk's range is done -- they use the index-set check below.
     if not overwrite and chunk is None and not want_hallushift:
-        if all((r / "manifest.jsonl").exists() for r in roots.values()):
+        if all((r / "manifest.jsonl").exists() for r in manifest_roots):
             logger.info(
                 "%s/%s: every requested variant already has a manifest.jsonl -- "
                 "skipping load_examples/load_llm entirely (use --overwrite to redo)",
@@ -313,7 +321,7 @@ def run_extraction(
     elif not overwrite and chunk is not None and not want_hallushift:
         lo, hi = (chunk - 1) * 1000, chunk * 1000
         wanted = set(range(lo, hi))
-        if wanted and all(wanted <= _manifest_indices(r) for r in roots.values()):
+        if wanted and all(wanted <= _manifest_indices(r) for r in manifest_roots):
             logger.info(
                 "%s/%s chunk %d: all %d requested examples already complete -- "
                 "skipping load_examples/load_llm entirely (use --overwrite to redo)",
@@ -342,7 +350,7 @@ def run_extraction(
     #   to_generate -> missing from at least one variant, or its hallushift
     #                  row is missing (can't be recovered retroactively).
     hs_rows = load_hallushift_rows(hs_rows_path) if want_hallushift else {}
-    listed = set.intersection(*(_manifest_indices(r) for r in roots.values()))
+    listed = set.intersection(*(_manifest_indices(r) for r in manifest_roots))
 
     reused: list[dict] = []
     to_generate = []
@@ -350,7 +358,8 @@ def run_extraction(
     for ex in examples:
         ex_dirs = [r / f"{ex.idx:05d}" for r in roots.values()]
         hs_ok = (not want_hallushift) or (ex.idx in hs_rows)
-        if not overwrite and hs_ok and all(is_generated(d) for d in ex_dirs):
+        reads_ok = (not want_reads) or is_read(reads_root / f"{ex.idx:05d}")
+        if not overwrite and hs_ok and reads_ok and all(is_generated(d) for d in ex_dirs):
             if ex.idx in listed:
                 skipped += 1
             else:
@@ -443,14 +452,18 @@ def run_extraction(
         want_hidden = any(source == "hidden-states" for source, _, _ in specs.values())
         want_normed = any(source == "hidden-states-normed" for source, _, _ in specs.values())
 
+        save_dtype = DTYPES[cfg.extract.dtype]
+        if want_reads:
+            write_reads_geometry(reads_root, cfg, geom, save_dtype)
+            logger.info("reads: N, X (%d layers x %d) + confidence -> %s",
+                        geom.n_layers, geom.hidden_size, reads_root)
+
         if want_hallushift:
             hs_dir.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(
                 hs_dir / "geometry.json",
                 json.dumps({"llm": cfg.llm.name, "num_layers": geom.n_layers}, indent=2),
             )
-
-        save_dtype = DTYPES[cfg.extract.dtype]
 
         pad_id = tokenizer.eos_token_id
         if pad_id is None:
@@ -484,6 +497,7 @@ def run_extraction(
                 capture_generate_outputs=want_hallushift,
                 capture_hidden_states=want_hidden,
                 capture_normed_hidden_states=want_normed,
+                capture_reads=want_reads,
             )
 
             for ex, row_out in zip(batch, batch_out):
@@ -540,6 +554,11 @@ def run_extraction(
                         save_dtype=save_dtype,
                     )
 
+                if want_reads:
+                    ex_reads = reads_root / f"{ex.idx:05d}"
+                    write_reads(ex_reads, activations, save_dtype=save_dtype)
+                    _atomic_write_text(ex_reads / "meta.txt", format_meta(ex.prompt, response, ex.gold))
+
                 records.append(
                     {
                         "idx": ex.idx,
@@ -569,11 +588,11 @@ def run_extraction(
 
     for rec in records:
         rec["score"], rec["label"] = None, -1
-    for root in roots.values():
+    for root in manifest_roots:
         write_manifest(root, records, chunk)
     logger.info(
-        "done: %d example(s) x %d variant(s), unlabeled -- run `detector.py label` next",
-        len(records), len(roots),
+        "done: %d example(s) x %d corpora, unlabeled -- run `detector.py label` next",
+        len(records), len(manifest_roots),
     )
 
 
