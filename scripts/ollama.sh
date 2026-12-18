@@ -71,7 +71,8 @@ case "${1:-}" in
         started=0
         is_up || { serve; started=1; }
         "$BIN" pull "${2:?usage: $0 pull <model>}"
-        [[ $started == 1 ]] && stop
+        # (an if, not `[[ ]] && stop`: that would make the script exit 1 when the server was already up)
+        if [[ $started == 1 ]]; then stop; fi
         ;;
     serve) serve ;;
     stop) stop ;;
